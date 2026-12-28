@@ -71,6 +71,13 @@ class TapLinkNetworkControllerTransport {
         receiveThread = null
     }
 
+    /** The glasses' address from TapLink's last Wi-Fi announcement; kept after TapLink closes. */
+    fun lastGlassesAddress(): java.net.InetAddress? = activeEndpoint.get()?.address
+
+    /** True if TapLink on the glasses answered over Wi-Fi within the last [ms] milliseconds. */
+    fun heardFromGlassesWithin(ms: Long): Boolean =
+            System.currentTimeMillis() - lastAckAtMs.get() <= ms
+
     fun isReachable(): Boolean = activeEndpoint.get() != null && socket != null && isUdpReachable()
 
     fun updateEndpoint(addresses: List<String>, port: Int) {

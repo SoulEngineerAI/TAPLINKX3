@@ -35,6 +35,11 @@ import kotlin.math.sqrt
 class MainActivity : Activity(), SensorEventListener {
     private val controllerServer by lazy { TapLinkBluetoothControllerServer(this) }
     private val phoneGroqClient by lazy { PhoneGroqClient() }
+    private val helperLink by lazy { TapLinkHelperLink(this) }
+    private lateinit var toggleMaskButton: Button
+    // Last status from the controller server; the helper adds to it while TapLink is closed.
+    private var serverStatus = INITIAL_STATUS
+    private var tapLinkConnected = false
     private lateinit var sensorManager: SensorManager
     private var rotationSensor: Sensor? = null
     private lateinit var statusText: TextView
@@ -117,6 +122,8 @@ class MainActivity : Activity(), SensorEventListener {
                                 null
                         )
                 startButton.text = if (connected) "✓" else "ᛒ"
+                tapLinkConnected = connected
+                refreshTapLinkChrome()
                 if (connected) {
                     // setMode() at start time is dropped when the glasses are not connected yet,
                     // so send the selected mode on every connect to keep both sides in sync.
@@ -130,7 +137,14 @@ class MainActivity : Activity(), SensorEventListener {
                 }
             }
         }
-        controllerServer.onStatusChanged = { status -> runOnUiThread { statusText.text = status } }
+        controllerServer.onStatusChanged = { status ->
+            runOnUiThread {
+                serverStatus = status
+                refreshTapLinkChrome()
+            }
+        }
+        helperLink.onConnectionChanged = { refreshTapLinkChrome() }
+        helperLink.onDisplayStateChanged = { refreshTapLinkChrome() }
         controllerServer.onKeyboardVisibilityRequested = { visible ->
             runOnUiThread { setPhoneKeyboardVisible(visible) }
         }
@@ -176,6 +190,7 @@ class MainActivity : Activity(), SensorEventListener {
     override fun onDestroy() {
         super.onDestroy()
         controllerServer.stop()
+        helperLink.stop()
     }
 
     override fun onRequestPermissionsResult(
@@ -443,7 +458,7 @@ class MainActivity : Activity(), SensorEventListener {
         // The status line is the header: the app name never changes, the link state does.
         statusText =
                 TextView(this).apply {
-                    text = "Start Bluetooth, then open TapLink X3 on the paired glasses."
+                    text = INITIAL_STATUS
                     setTextColor(Color.parseColor("#cbd5e1"))
                     textSize = 14f
                     maxLines = 2
@@ -909,15 +924,16 @@ class MainActivity : Activity(), SensorEventListener {
             setOnClickListener { controllerServer.sendKey("zoomIn") }
         }
         actionRow.addView(zoomInButton, LinearLayout.LayoutParams(dp(44), dp(44)).apply { rightMargin = dp(8) })
-        val toggleMaskButton =
+        toggleMaskButton =
                 createModernButton("Toggle Screen", "#eab308").apply {
-                    setOnClickListener { controllerServer.sendKey("toggleMask") }
+                    setOnClickListener { onToggleScreenPressed() }
                 }
         actionRow.addView(toggleMaskButton, LinearLayout.LayoutParams(0, dp(44), 1f))
         root.addView(actionRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
         root.addView(aiSection, LinearLayout.LayoutParams(-1, -2))
 
         updateModeChrome()
+        refreshTapLinkChrome()
         return root
     }
 
@@ -1101,6 +1117,7 @@ class MainActivity : Activity(), SensorEventListener {
         if (controllerServer.start()) {
             controllerServer.setMode(mode)
         }
+        helperLink.start()
     }
 
     private fun saveAndSendGroqApiKey() {
@@ -1408,6 +1425,47 @@ class MainActivity : Activity(), SensorEventListener {
         (trackpad as? ViewGroup)?.findViewById<TextView>(android.R.id.text1)?.text = "Trackpad Area"
     }
 
+    /**
+     * Wakes the glasses if their display is off (opening TapLink too if it is closed). Otherwise it
+     * blanks or restores TapLink's screen, or, with TapLink closed (the RayNeo launcher
+     * force-stops it), asks the helper on the glasses to open TapLink.
+     */
+    private fun onToggleScreenPressed() {
+        val wifiAddress = controllerServer.lastGlassesAddress()
+        val tapLinkRunning =
+                controllerServer.isConnected() || controllerServer.isTapLinkAnsweringOverWifi()
+        when {
+            helperLink.glassesDisplayOn == false -> {
+                // Waking must not also blank the screen, or the glasses wake to black.
+                if (tapLinkRunning) helperLink.wakeGlasses(wifiAddress)
+                else helperLink.openTapLink(wifiAddress) // the helper wakes the display first
+                Toast.makeText(this, "Waking the glasses", Toast.LENGTH_SHORT).show()
+            }
+            tapLinkRunning -> controllerServer.sendKey("toggleMask")
+            else -> {
+                helperLink.openTapLink(wifiAddress)
+                Toast.makeText(this, "Opening TapLink on the glasses", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    private fun refreshTapLinkChrome() {
+        if (!::toggleMaskButton.isInitialized) return
+        toggleMaskButton.text =
+                when {
+                    helperLink.glassesDisplayOn == false -> "Wake glasses"
+                    tapLinkConnected -> "Toggle Screen"
+                    else -> "Open TapLink"
+                }
+        statusText.text =
+                when {
+                    tapLinkConnected -> serverStatus
+                    helperLink.isConnected() ->
+                            "TapLink is closed on the glasses. Tap ${toggleMaskButton.text}."
+                    else -> serverStatus
+                }
+    }
+
     private fun sendBufferedKeyboardText() {
         val text = phoneKeyboardInput.text?.toString().orEmpty()
         if (text.isEmpty()) return
@@ -1602,6 +1660,7 @@ class MainActivity : Activity(), SensorEventListener {
 
     companion object {
         private const val REQUEST_BLUETOOTH_PERMISSION = 2001
+        private const val INITIAL_STATUS = "Start Bluetooth, then open TapLink X3 on the paired glasses."
         private const val PREFS_NAME = "TapLinkControllerPrefs"
         private const val KEY_GROQ_API_KEY = "groq_api_key"
         private const val KEY_TRACKPAD_SENSITIVITY = "trackpad_sensitivity"

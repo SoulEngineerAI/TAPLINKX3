@@ -100,6 +100,12 @@ class TapLinkBluetoothControllerServer(private val context: Context) {
 
     fun isKeyboardUdpAvailable(): Boolean = networkTransport.isReachable()
 
+    fun lastGlassesAddress(): java.net.InetAddress? = networkTransport.lastGlassesAddress()
+
+    /** TapLink is running and answering over Wi-Fi, even if Bluetooth is down. */
+    fun isTapLinkAnsweringOverWifi(): Boolean =
+            networkTransport.heardFromGlassesWithin(WIFI_ALIVE_WINDOW_MS)
+
     fun setMode(mode: ControllerMode) {
         send(JSONObject().put("type", "mode").put("mode", mode.wireName))
     }
@@ -429,6 +435,8 @@ class TapLinkBluetoothControllerServer(private val context: Context) {
         private const val SERVICE_NAME = "TapLinkController"
         private const val START_RETRY_DELAY_MS = 3000L
         private const val SERVER_RETRY_DELAY_MS = 2000L
+        // TapLink acks the phone's Wi-Fi probes every few seconds while it runs.
+        private const val WIFI_ALIVE_WINDOW_MS = 10_000L
         val SPP_UUID: UUID = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
     }
 }
