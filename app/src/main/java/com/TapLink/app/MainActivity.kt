@@ -5212,7 +5212,11 @@ class MainActivity :
             if (!isPhoneKeyboardOpen) {
                 isPhoneKeyboardOpen = true
                 controllerBluetoothClient.sendKeyboardVisibility(true)
-                dualWebViewGroup.showToast("Keyboard opened on phone", 1500L)
+                // Toasts reuse the dialog container, so a toast here would close a prompt
+                // dialog and send the typing to whatever is behind it.
+                if (dualWebViewGroup.getDialogInput() == null) {
+                    dualWebViewGroup.showToast("Keyboard opened on phone", 1500L)
+                }
             }
             return
         }

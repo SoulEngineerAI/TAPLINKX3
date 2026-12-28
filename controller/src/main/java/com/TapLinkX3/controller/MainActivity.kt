@@ -46,6 +46,9 @@ class MainActivity : Activity(), SensorEventListener {
     private lateinit var scrollBar: View
     private lateinit var horizontalScrollRow: LinearLayout
     private lateinit var keyboardPanel: LinearLayout
+    private lateinit var actionRow: LinearLayout
+    private lateinit var modeRow: LinearLayout
+    private lateinit var aiSection: View
     private lateinit var phoneKeyboardInput: EditText
     private lateinit var apiKeyInput: EditText
     private lateinit var aiInput: EditText
@@ -122,6 +125,8 @@ class MainActivity : Activity(), SensorEventListener {
                     window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 } else {
                     window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    // The glasses forget their keyboard state on disconnect; close ours to match.
+                    if (keyboardPanel.visibility == View.VISIBLE) setPhoneKeyboardVisible(false)
                 }
             }
         }
@@ -406,7 +411,7 @@ class MainActivity : Activity(), SensorEventListener {
         val root =
                 LinearLayout(this).apply {
                     orientation = LinearLayout.VERTICAL
-                    setPadding(dp(20), dp(12), dp(20), dp(20))
+                    setPadding(dp(16), dp(8), dp(16), dp(12))
                     setBackgroundColor(Color.parseColor("#0f172a"))
                     layoutParams =
                             ViewGroup.LayoutParams(
@@ -416,12 +421,15 @@ class MainActivity : Activity(), SensorEventListener {
                 }
 
         ViewCompat.setOnApplyWindowInsetsListener(root) { _, windowInsets ->
-            val insets = windowInsets.getInsets(WindowInsetsCompat.Type.systemBars())
+            val insets =
+                    windowInsets.getInsets(
+                            WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.ime()
+                    )
             root.setPadding(
-                    insets.left + dp(20),
-                    insets.top + dp(12),
-                    insets.right + dp(20),
-                    insets.bottom + dp(20)
+                    insets.left + dp(16),
+                    insets.top + dp(8),
+                    insets.right + dp(16),
+                    insets.bottom + dp(12)
             )
             windowInsets
         }
@@ -432,14 +440,18 @@ class MainActivity : Activity(), SensorEventListener {
                     gravity = Gravity.CENTER_VERTICAL
                 }
 
-        val headerText =
+        // The status line is the header: the app name never changes, the link state does.
+        statusText =
                 TextView(this).apply {
-                    text = "TapLink X3 Controller"
-                    setTextColor(Color.parseColor("#f8fafc"))
-                    textSize = 24f
-                    setTypeface(null, android.graphics.Typeface.BOLD)
+                    text = "Start Bluetooth, then open TapLink X3 on the paired glasses."
+                    setTextColor(Color.parseColor("#cbd5e1"))
+                    textSize = 14f
+                    maxLines = 2
                 }
-        headerRow.addView(headerText, LinearLayout.LayoutParams(0, -2, 1f))
+        headerRow.addView(
+                statusText,
+                LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(8) }
+        )
 
         val settingsButton =
                 createCircleButton("⚙", "#475569").apply {
@@ -454,20 +466,12 @@ class MainActivity : Activity(), SensorEventListener {
         startButton.setOnClickListener { startBluetoothController() }
         headerRow.addView(startButton, LinearLayout.LayoutParams(dp(40), dp(40)))
 
-        root.addView(headerRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(4) })
-
-        statusText =
-                TextView(this).apply {
-                    text = "Start Bluetooth, then open TapLink X3 on the paired glasses."
-                    setTextColor(Color.parseColor("#94a3b8"))
-                    textSize = 14f
-                }
-        root.addView(statusText, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(16) })
+        root.addView(headerRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
 
         val groqExpanderHeader = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(12), dp(12), dp(12), dp(12))
+            setPadding(dp(12), dp(10), dp(12), dp(10))
             isClickable = true
             val shape = android.graphics.drawable.GradientDrawable().apply {
                 setColor(Color.parseColor("#1e293b"))
@@ -515,7 +519,7 @@ class MainActivity : Activity(), SensorEventListener {
         }
         expanderWrapper.addView(groqExpanderHeader, LinearLayout.LayoutParams(-1, -2))
         expanderWrapper.addView(groqContentContainer, LinearLayout.LayoutParams(-1, -2))
-        root.addView(expanderWrapper, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(16) })
+        aiSection = expanderWrapper
 
         val apiKeyRow =
                 LinearLayout(this).apply {
@@ -548,7 +552,7 @@ class MainActivity : Activity(), SensorEventListener {
                 LinearLayout.LayoutParams(-1, -2)
         )
 
-        val modeRow =
+        modeRow =
                 LinearLayout(this).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
@@ -562,24 +566,30 @@ class MainActivity : Activity(), SensorEventListener {
                                 setTextColor(Color.parseColor("#e2e8f0"))
                                 id = View.generateViewId()
                                 isChecked = true
-                                setPadding(dp(8), dp(8), dp(16), dp(8))
-                            }
+                                setPadding(dp(4), dp(8), dp(4), dp(8))
+                                maxLines = 1
+                            },
+                            RadioGroup.LayoutParams(0, -2, 1f)
                     )
                     addView(
                             RadioButton(this@MainActivity).apply {
                                 text = "Air mouse"
                                 setTextColor(Color.parseColor("#e2e8f0"))
                                 id = View.generateViewId()
-                                setPadding(dp(8), dp(8), dp(16), dp(8))
-                            }
+                                setPadding(dp(4), dp(8), dp(4), dp(8))
+                                maxLines = 1
+                            },
+                            RadioGroup.LayoutParams(0, -2, 1f)
                     )
                     addView(
                             RadioButton(this@MainActivity).apply {
                                 text = "Meta"
                                 setTextColor(Color.parseColor("#e2e8f0"))
                                 id = View.generateViewId()
-                                setPadding(dp(8), dp(8), dp(16), dp(8))
-                            }
+                                setPadding(dp(4), dp(8), dp(4), dp(8))
+                                maxLines = 1
+                            },
+                            RadioGroup.LayoutParams(0, -2, 1f)
                     )
                     setOnCheckedChangeListener { group, checkedId ->
                         flushPendingTrackpadDelta()
@@ -700,7 +710,7 @@ class MainActivity : Activity(), SensorEventListener {
                         }
                     }
                 }
-        horizontalScrollRow.addView(horizontalScrollBar, LinearLayout.LayoutParams(-1, dp(72)))
+        horizontalScrollRow.addView(horizontalScrollBar, LinearLayout.LayoutParams(-1, dp(52)))
 
         upperRow.addView(
                 leftColumn,
@@ -746,7 +756,7 @@ class MainActivity : Activity(), SensorEventListener {
                         }
                     }
                 }
-        upperRow.addView(scrollBar, LinearLayout.LayoutParams(dp(72), -1))
+        upperRow.addView(scrollBar, LinearLayout.LayoutParams(dp(56), -1))
 
         trackpadContainer.addView(
                 upperRow,
@@ -754,7 +764,7 @@ class MainActivity : Activity(), SensorEventListener {
         )
         trackpadContainer.addView(
                 horizontalScrollRow,
-                LinearLayout.LayoutParams(-1, dp(72))
+                LinearLayout.LayoutParams(-1, dp(52))
         )
 
         root.addView(
@@ -764,8 +774,7 @@ class MainActivity : Activity(), SensorEventListener {
 
         keyboardPanel =
                 LinearLayout(this).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
+                    orientation = LinearLayout.VERTICAL
                     visibility = View.GONE
                     setPadding(0, 0, 0, dp(8))
                 }
@@ -782,33 +791,51 @@ class MainActivity : Activity(), SensorEventListener {
                             }
                     background = shape
                     setPadding(dp(16), dp(12), dp(16), dp(12))
-
-                    setSingleLine(false)
-                    minLines = 1
-                    maxLines = 3
+                    setSingleLine(true)
+                    imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_SEND
+                    setOnEditorActionListener { _, actionId, _ ->
+                        if (actionId == android.view.inputmethod.EditorInfo.IME_ACTION_SEND) {
+                            sendBufferedKeyboardText()
+                            true
+                        } else {
+                            false
+                        }
+                    }
                 }
         keyboardPanel.addView(
                 phoneKeyboardInput,
-                LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(8) }
+                LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) }
         )
 
-        keyboardPanel.addView(
-                createModernButton("➤", "#10b981").apply {
-                    textSize = 22f
+        fun keyboardKey(label: String, color: String) =
+                createModernButton(label, color).apply {
+                    textSize = 16f
                     setTypeface(null, android.graphics.Typeface.BOLD)
                     includeFontPadding = false
                     minHeight = 0
                     minWidth = 0
                     setPadding(0, 0, 0, 0)
                     gravity = Gravity.CENTER
+                }
+        fun keyParams(last: Boolean = false) =
+                LinearLayout.LayoutParams(0, dp(48), 1f).apply { if (!last) rightMargin = dp(8) }
+
+        val keyRow =
+                LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    // Baseline alignment shifts the ⌫ glyph's button and clips the row.
+                    isBaselineAligned = false
+                }
+        keyRow.addView(
+                keyboardKey("Send", "#10b981").apply {
                     setOnClickListener { sendBufferedKeyboardText() }
                 },
-                LinearLayout.LayoutParams(dp(56), dp(52)).apply { rightMargin = dp(8) }
+                keyParams()
         )
-
-        keyboardPanel.addView(
+        keyRow.addView(
                 createModernButton("⌫", "#f97316").apply {
                     textSize = 20f
+                    contentDescription = "Backspace on glasses"
                     setTypeface(null, android.graphics.Typeface.BOLD)
                     includeFontPadding = false
                     minHeight = 0
@@ -846,44 +873,29 @@ class MainActivity : Activity(), SensorEventListener {
                         true
                     }
                 },
-                LinearLayout.LayoutParams(dp(56), dp(52)).apply { rightMargin = dp(8) }
+                keyParams()
         )
-
-        keyboardPanel.addView(
-                createModernButton("↩", "#8b5cf6").apply {
-                    textSize = 24f
-                    setTypeface(null, android.graphics.Typeface.BOLD)
-                    includeFontPadding = false
-                    minHeight = 0
-                    minWidth = 0
-                    setPadding(0, 0, 0, 0)
-                    gravity = Gravity.CENTER
+        keyRow.addView(
+                keyboardKey("Enter", "#8b5cf6").apply {
                     setOnClickListener { controllerServer.sendKey("enter") }
                 },
-                LinearLayout.LayoutParams(dp(56), dp(52)).apply { rightMargin = dp(8) }
+                keyParams()
         )
-
-        keyboardPanel.addView(
-                createModernButton("✕", "#ef4444").apply {
-                    textSize = 22f
-                    setTypeface(null, android.graphics.Typeface.BOLD)
-                    includeFontPadding = false
-                    minHeight = 0
-                    minWidth = 0
-                    setPadding(0, 0, 0, 0)
-                    gravity = Gravity.CENTER
+        keyRow.addView(
+                keyboardKey("Done", "#ef4444").apply {
                     setOnClickListener {
                         controllerServer.sendKey("hideKeyboard")
                         setPhoneKeyboardVisible(false)
                     }
                 },
-                LinearLayout.LayoutParams(dp(56), dp(52))
+                keyParams(last = true)
         )
+        keyboardPanel.addView(keyRow, LinearLayout.LayoutParams(-1, -2))
         root.addView(keyboardPanel, LinearLayout.LayoutParams(-1, -2))
 
 
 
-        val actionRow =
+        actionRow =
                 LinearLayout(this).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER
@@ -901,7 +913,8 @@ class MainActivity : Activity(), SensorEventListener {
                     setOnClickListener { controllerServer.sendKey("toggleMask") }
                 }
         actionRow.addView(toggleMaskButton, LinearLayout.LayoutParams(0, dp(44), 1f))
-        root.addView(actionRow, LinearLayout.LayoutParams(-1, -2))
+        root.addView(actionRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+        root.addView(aiSection, LinearLayout.LayoutParams(-1, -2))
 
         updateModeChrome()
         return root
@@ -1382,7 +1395,13 @@ class MainActivity : Activity(), SensorEventListener {
         trackpad.visibility = if (isMeta) View.GONE else View.VISIBLE
         metaControls.visibility = if (isMeta) View.VISIBLE else View.GONE
         scrollBar.visibility = if (isMeta) View.GONE else View.VISIBLE
+        val typing = keyboardPanel.visibility == View.VISIBLE
         horizontalScrollRow.visibility = if (isMeta) View.GONE else View.VISIBLE
+        // While typing, the trackpad, scroll strips and zoom row keep the room above the phone
+        // keyboard; the mode switch and AI section step aside.
+        modeRow.visibility = if (typing) View.GONE else View.VISIBLE
+        actionRow.visibility = View.VISIBLE
+        aiSection.visibility = if (typing) View.GONE else View.VISIBLE
         trackpad.alpha = if (isAirMouse) 0.45f else 1f
         recenterButton.visibility = if (isAirMouse) View.VISIBLE else View.GONE
         (trackpad as? ViewGroup)?.findViewById<TextView>(android.R.id.text1)?.text = "Trackpad Area"
@@ -1402,6 +1421,7 @@ class MainActivity : Activity(), SensorEventListener {
 
     private fun setPhoneKeyboardVisible(visible: Boolean) {
         keyboardPanel.visibility = if (visible) View.VISIBLE else View.GONE
+        updateModeChrome()
         if (visible) {
             phoneKeyboardInput.requestFocus()
             val imm = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
