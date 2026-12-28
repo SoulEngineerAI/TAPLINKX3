@@ -1468,7 +1468,12 @@ class MainActivity : Activity(), SensorEventListener {
 
     private fun sendBufferedKeyboardText() {
         val text = phoneKeyboardInput.text?.toString().orEmpty()
-        if (text.isEmpty()) return
+        if (text.isEmpty()) {
+            // Nothing typed: Send confirms instead (for example saving a bookmark or submitting a
+            // search), which is what pressing it with an empty box means.
+            controllerServer.sendKey("enter")
+            return
+        }
 
         sendKeyboardText(text)
         phoneKeyboardInput.text?.clear()
