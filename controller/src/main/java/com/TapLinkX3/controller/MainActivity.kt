@@ -779,7 +779,8 @@ class MainActivity : Activity(), SensorEventListener {
                     setPadding(0, 0, 0, dp(8))
                 }
         phoneKeyboardInput =
-                EditText(this).apply {
+                GlassesTypingField(this).apply {
+                    onDeleteWhenEmpty = { controllerServer.sendKey("backspace") }
                     hint = "Type for glasses"
                     setTextColor(Color.WHITE)
                     setHintTextColor(Color.parseColor("#94a3b8"))
