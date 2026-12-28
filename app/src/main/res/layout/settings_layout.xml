@@ -107,18 +107,40 @@
             android:thumbTint="#FFFFFF"
             android:progressBackgroundTint="#40FFFFFF"/>
 
-        <Button
-            android:id="@+id/btnToggleForceDark"
+        <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="28dp"
-            android:text="Force Dark: Off"
-            android:textColor="#82B1FF"
-            android:textSize="11sp"
-            android:background="@drawable/settings_outlined_button_background"
-            android:textAllCaps="false"
-            android:clickable="true"
-            android:focusable="true"
-            android:layout_marginBottom="6dp"/>
+            android:orientation="horizontal"
+            android:layout_marginBottom="6dp">
+
+            <Button
+                android:id="@+id/btnToggleForceDark"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_weight="1"
+                android:layout_marginEnd="4dp"
+                android:text="Force Dark: Off"
+                android:textColor="#82B1FF"
+                android:textSize="11sp"
+                android:background="@drawable/settings_outlined_button_background"
+                android:textAllCaps="false"
+                android:clickable="true"
+                android:focusable="true"/>
+
+            <Button
+                android:id="@+id/btnToggleAdBlock"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_weight="1"
+                android:layout_marginStart="4dp"
+                android:text="Ad Block: On"
+                android:textColor="#82B1FF"
+                android:textSize="11sp"
+                android:background="@drawable/settings_outlined_button_background"
+                android:textAllCaps="false"
+                android:clickable="true"
+                android:focusable="true"/>
+        </LinearLayout>
 
         <!-- Anchor Smoothness -->
         <TextView

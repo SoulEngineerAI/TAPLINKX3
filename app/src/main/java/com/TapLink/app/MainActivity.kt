@@ -27,6 +27,8 @@ import android.os.HandlerThread
 import android.os.Looper
 import android.os.Parcel
 import android.os.SystemClock
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
 import android.provider.MediaStore
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
@@ -51,6 +53,7 @@ import android.webkit.PermissionRequest
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -283,6 +286,8 @@ class MainActivity :
     private var lastPageClickWebView: WebView? = null
     private val DOUBLE_CLICK_DISTANCE = 24f
     private val CLICK_WATCHDOG_MS = 1000L // Release the click lock if the page never responds
+    // A navigation or pop-up this soon after a tap in the page counts as caused by it.
+    private val AD_TAP_WINDOW_MS = 1500L
 
     // In MainActivity, add these properties to track cursor state and position
     private var lastKnownCursorX = 320f // Default center position
@@ -557,6 +562,8 @@ class MainActivity :
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             @Suppress("DEPRECATION") window.setDecorFitsSystemWindows(false)
         }
+
+        AdBlocker.init(this)
 
         // Set content view with black background
         setContentView(R.layout.activity_main)
@@ -4036,6 +4043,96 @@ class MainActivity :
     }
 
     @SuppressLint("SetJavaScriptEnabled")
+    // What the user's last tap in a page landed on, reported by AdBlocker.PAGE_SCRIPT.
+    @Volatile private var lastAdTap: AdBlocker.Tap = AdBlocker.Tap.Other
+    @Volatile private var lastAdTapAt = 0L
+    // Windows a page opened, checked once their first URL is known (see onCreateWindow).
+    private val pendingPopups = mutableMapOf<WebView, Pair<WebView?, String?>>()
+    private val documentStartScriptSupported by lazy {
+        WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)
+    }
+
+    /** The last tap if it was recent enough to have caused the navigation being checked. */
+    private fun recentAdTap(): AdBlocker.Tap =
+            if (SystemClock.uptimeMillis() - lastAdTapAt <= AD_TAP_WINDOW_MS) lastAdTap
+            else AdBlocker.Tap.Other
+
+    private inner class AdBlockBridge {
+        @JavascriptInterface
+        fun reportTap(kind: String, href: String) {
+            lastAdTap =
+                    when (kind) {
+                        "link" -> AdBlocker.Tap.Link(href)
+                        "form" -> AdBlocker.Tap.Form
+                        else -> AdBlocker.Tap.Other
+                    }
+            lastAdTapAt = SystemClock.uptimeMillis()
+        }
+
+        @JavascriptInterface fun isEnabled(): Boolean = AdBlocker.isEnabled()
+
+        @JavascriptInterface fun isAdUrl(url: String?): Boolean = AdBlocker.isAdUrl(url)
+
+        @JavascriptInterface
+        fun triggerSelectors(host: String?): String =
+                org.json.JSONArray(AdBlocker.triggerFormatsFor(host.orEmpty())).toString()
+    }
+
+    /**
+     * After a tap set off a blocked pop-up or redirect: removes the tapped element (the trigger)
+     * from [page] and learns its format so pages remove it as they load.
+     */
+    private fun removeAndLearnTrigger(page: WebView?, blockedUrl: String) {
+        // Only a tap can be the trigger; a timer-driven redirect leaves nothing to remove.
+        if (page == null || SystemClock.uptimeMillis() - lastAdTapAt > AD_TAP_WINDOW_MS) return
+        val host = page.url?.let { Uri.parse(it).host } ?: return
+        page.evaluateJavascript(
+                "window.__tapLinkRemoveTrigger ? window.__tapLinkRemoveTrigger(" +
+                        org.json.JSONObject.quote(blockedUrl) +
+                        ") : ''"
+        ) { result ->
+            // evaluateJavascript returns the value JSON-encoded.
+            val selector =
+                    try {
+                        org.json.JSONTokener(result ?: "").nextValue() as? String
+                    } catch (_: Exception) {
+                        null
+                    }.orEmpty()
+            if (selector.isNotEmpty()) {
+                AdBlocker.learnTriggerFormat(this@MainActivity, host, selector)
+            }
+        }
+    }
+
+    private fun installAdBlockPageScript(target: WebView) {
+        target.addJavascriptInterface(AdBlockBridge(), AdBlocker.JS_INTERFACE)
+        if (documentStartScriptSupported) {
+            WebViewCompat.addDocumentStartJavaScript(target, AdBlocker.PAGE_SCRIPT, setOf("*"))
+        }
+    }
+
+    /**
+     * For a window a page opened: once its first web URL is known, closes it and returns to the
+     * page that opened it if it is a pop-up ad. Returns true if it was closed.
+     */
+    private fun closeIfBlockedPopup(popup: WebView, url: String?): Boolean {
+        val (opener, openerUrl) = pendingPopups[popup] ?: return false
+        if (url == null || !(url.startsWith("http://") || url.startsWith("https://"))) return false
+        pendingPopups.remove(popup)
+        if (!AdBlocker.shouldBlockPopup(openerUrl, url, recentAdTap())) return false
+        popup.stopLoading()
+        showAdBlockedToast("a pop-up ad")
+        removeAndLearnTrigger(opener, url)
+        // Not from inside this WebView's own callback.
+        popup.post { dualWebViewGroup.closeWindowOf(popup, returnTo = opener) }
+        return true
+    }
+
+    private fun showAdBlockedToast(what: String) {
+        AdBlocker.noteBlocked()
+        if (::dualWebViewGroup.isInitialized) dualWebViewGroup.showToast("Blocked $what", 1500L)
+    }
+
     private fun configureWebView(webView: WebView) {
         attachTouchListener(webView)
 
@@ -4126,9 +4223,18 @@ class MainActivity :
                     object : WebViewClient() {
                         private var lastValidUrl: String? = null
 
+                        // Runs on a WebView background thread for every subresource request.
+                        override fun shouldInterceptRequest(
+                                view: WebView?,
+                                request: WebResourceRequest?
+                        ): WebResourceResponse? =
+                                AdBlocker.intercept(request)
+                                        ?: super.shouldInterceptRequest(view, request)
+
                         override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                             super.onPageStarted(view, url, favicon)
                             DebugLog.d("WebViewDebug", "Page started loading: $url")
+                            if (view != null && closeIfBlockedPopup(view, url)) return
                             if (::dualWebViewGroup.isInitialized) {
                                 dualWebViewGroup.notifyPageStarted(view)
                             }
@@ -4181,6 +4287,9 @@ class MainActivity :
                         override fun onPageFinished(view: WebView?, url: String?) {
                             super.onPageFinished(view, url)
                             DebugLog.d("WebViewDebug") { "Page finished loading: $url" }
+                            if (!documentStartScriptSupported) {
+                                view?.evaluateJavascript(AdBlocker.PAGE_SCRIPT, null)
+                            }
                             maybeRunMessagesCompatibilityReload(view, url)
 
                             // Ensure loading bar is hidden when finished
@@ -4320,6 +4429,19 @@ class MainActivity :
                                 view: WebView?,
                                 request: WebResourceRequest?
                         ): Boolean {
+                            if (request != null &&
+                                            request.isForMainFrame &&
+                                            AdBlocker.shouldBlockNavigation(
+                                                    view?.url,
+                                                    request.url.toString(),
+                                                    request.isRedirect,
+                                                    recentAdTap()
+                                            )
+                            ) {
+                                showAdBlockedToast("a redirect ad")
+                                removeAndLearnTrigger(view, request.url.toString())
+                                return true
+                            }
                             return shouldOverrideWebViewNavigation(view, request?.url)
                         }
 
@@ -4550,11 +4672,19 @@ class MainActivity :
                                 isUserGesture: Boolean,
                                 resultMsg: android.os.Message?
                         ): Boolean {
+                            if (AdBlocker.isEnabled() && !isUserGesture) {
+                                showAdBlockedToast("a pop-up ad")
+                                return false
+                            }
                             // Must provide a pristine WebView here; Chromium will navigate it.
                             val newWebView =
                                     dualWebViewGroup.createNewWindow(loadDefaultUrl = false)
                             val transport = resultMsg?.obj as? WebView.WebViewTransport
                             if (transport != null) {
+                                // The URL is only known once it starts loading; checked then.
+                                if (AdBlocker.isEnabled()) {
+                                    pendingPopups[newWebView] = Pair(view, view?.url)
+                                }
                                 transport.webView = newWebView
                                 resultMsg.sendToTarget()
                                 return true
@@ -4592,6 +4722,7 @@ class MainActivity :
         logPermissionState() // Log initial permission state
 
         webView.addJavascriptInterface(AndroidInterface(this, webView), "AndroidInterface")
+        installAdBlockPageScript(webView)
         // Add JavaScript interface for custom media handling if needed
         webView.addJavascriptInterface(
                 object {

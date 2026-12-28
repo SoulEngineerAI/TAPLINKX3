@@ -61,6 +61,7 @@ constructor(context: Context, attrs: AttributeSet? = null, defStyleAttr: Int = 0
         R.id.volumeSeekBar,
         R.id.brightnessSeekBar,
         R.id.btnToggleForceDark,
+        R.id.btnToggleAdBlock,
         R.id.smoothnessSeekBar,
         R.id.screenSizeSeekBar,
         R.id.btnResetScreenSize,
@@ -1766,6 +1767,13 @@ constructor(context: Context, attrs: AttributeSet? = null, defStyleAttr: Int = 0
 
         hideWindowsOverview()
         saveAllWindowsState()
+    }
+
+    /** Closes the window showing [webView] (a blocked pop-up) and goes back to [returnTo]'s window. */
+    fun closeWindowOf(webView: WebView, returnTo: WebView?) {
+        val id = windows.find { it.webView === webView }?.id ?: return
+        closeWindow(id)
+        windows.find { it.webView === returnTo }?.let { switchToWindow(it.id) }
     }
 
     fun closeWindow(id: String) {
@@ -6335,6 +6343,7 @@ constructor(context: Context, attrs: AttributeSet? = null, defStyleAttr: Int = 0
                                 .getBoolean("forceDarkWebEnabled", true)
                 forceDarkButton?.text =
                         if (forceDarkEnabled) "Force Dark: On" else "Force Dark: Off"
+                menu.findViewById<Button>(R.id.btnToggleAdBlock)?.text = adBlockLabel()
 
                 // Initialize smoothness seekbar from saved preference
                 val smoothnessSeekBar = menu.findViewById<SeekBar>(R.id.smoothnessSeekBar)
@@ -6445,12 +6454,17 @@ constructor(context: Context, attrs: AttributeSet? = null, defStyleAttr: Int = 0
         outSize[1] = settingsMenu?.height ?: 0
     }
 
+    private fun adBlockLabel(): String =
+            if (!AdBlocker.isEnabled()) "Ad Block: Off"
+            else "Ad Block: On (${AdBlocker.blockedCount()} blocked)"
+
     fun dispatchSettingsTouchEvent(x: Float, y: Float) {
         settingsMenu?.let { menu ->
             // Get locations of all interactive elements
             val volumeSeekBar = menu.findViewById<SeekBar>(R.id.volumeSeekBar)
             val brightnessSeekBar = menu.findViewById<SeekBar>(R.id.brightnessSeekBar)
             val forceDarkButton = menu.findViewById<Button>(R.id.btnToggleForceDark)
+            val adBlockButton = menu.findViewById<Button>(R.id.btnToggleAdBlock)
             val smoothnessSeekBar = menu.findViewById<SeekBar>(R.id.smoothnessSeekBar)
             val screenSizeSeekBar = menu.findViewById<SeekBar>(R.id.screenSizeSeekBar)
             val horizontalPosSeekBar = menu.findViewById<SeekBar>(R.id.horizontalPosSeekBar)
@@ -6546,6 +6560,20 @@ constructor(context: Context, attrs: AttributeSet? = null, defStyleAttr: Int = 0
                     forceDarkButton.isPressed = true
                     Handler(Looper.getMainLooper())
                             .postDelayed({ forceDarkButton.isPressed = false }, 100)
+                    return
+                }
+
+                if (getHitRect(adBlockButton, buttonSlop, reusableRect)) {
+                    AdBlocker.setEnabled(context, !AdBlocker.isEnabled())
+                    adBlockButton.text = adBlockLabel()
+                    showToast(
+                            if (AdBlocker.isEnabled()) "Ad blocking on. Reload the page to apply."
+                            else "Ad blocking off. Reload the page to apply.",
+                            2000L
+                    )
+                    adBlockButton.isPressed = true
+                    Handler(Looper.getMainLooper())
+                            .postDelayed({ adBlockButton.isPressed = false }, 100)
                     return
                 }
 
