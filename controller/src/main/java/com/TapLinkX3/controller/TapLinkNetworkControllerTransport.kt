@@ -83,10 +83,20 @@ class TapLinkNetworkControllerTransport {
         updateEndpoint(InetSocketAddress(address, port))
     }
 
-    fun sendReliable(data: String, fallback: (String) -> Unit): Boolean {
+    /**
+     * Sends [data] with an ack and retries, calling [fallback] if no ack arrives. With
+     * [requireRecentAck] (the default) it refuses when the glasses have not answered recently, so
+     * the caller can use Bluetooth straight away; pass false when there is no other link, because
+     * after a quiet spell the reachability check is stale and the message would otherwise be lost.
+     */
+    fun sendReliable(
+            data: String,
+            requireRecentAck: Boolean = true,
+            fallback: (String) -> Unit
+    ): Boolean {
         val endpoint = activeEndpoint.get() ?: return false
         val udpSocket = socket ?: return false
-        if (!isUdpReachable()) {
+        if (requireRecentAck && !isUdpReachable()) {
             sendProbe(endpoint)
             return false
         }

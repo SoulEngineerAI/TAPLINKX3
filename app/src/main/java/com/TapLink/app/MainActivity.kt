@@ -274,6 +274,16 @@ class MainActivity :
     private var lastClickTime = 0L
     private val MIN_CLICK_INTERVAL = 500L // Minimum time between clicks
 
+    // Last click sent to a web page, used to turn a quick second controller tap into a dblclick
+    private var lastPageClickTime = 0L
+    private var lastPageClickCursorX = 0f
+    private var lastPageClickCursorY = 0f
+    private var lastPageClickViewX = 0f
+    private var lastPageClickViewY = 0f
+    private var lastPageClickWebView: WebView? = null
+    private val DOUBLE_CLICK_DISTANCE = 24f
+    private val CLICK_WATCHDOG_MS = 1000L // Release the click lock if the page never responds
+
     // In MainActivity, add these properties to track cursor state and position
     private var lastKnownCursorX = 320f // Default center position
     private var lastKnownCursorY = 240f // Default center position
@@ -2772,7 +2782,42 @@ class MainActivity :
         }
     }
 
-    private fun dispatchTouchEventAtCursor() {
+    /**
+     * A quick second controller tap in the same spot sends `dblclick` to the page instead of another
+     * click, so play/pause buttons and other toggles are not switched straight back.
+     */
+    private fun dispatchPageDoubleClickIfNeeded(): Boolean {
+        val target = lastPageClickWebView ?: return false
+        val isDoubleClick =
+                SystemClock.uptimeMillis() - lastPageClickTime < MIN_CLICK_INTERVAL &&
+                        target === webView &&
+                        kotlin.math.hypot(
+                                lastCursorX - lastPageClickCursorX,
+                                lastCursorY - lastPageClickCursorY
+                        ) <= DOUBLE_CLICK_DISTANCE
+        lastPageClickWebView = null
+        if (!isDoubleClick) return false
+
+        @Suppress("DEPRECATION") val pageScale = target.scale.takeIf { it > 0f } ?: 1f
+        val pageX = lastPageClickViewX / pageScale
+        val pageY = lastPageClickViewY / pageScale
+        target.evaluateJavascript(
+                """
+                (function(x, y) {
+                    var el = document.elementFromPoint(x, y);
+                    if (!el) return;
+                    el.dispatchEvent(new MouseEvent('dblclick', {
+                        bubbles: true, cancelable: true, view: window, detail: 2,
+                        clientX: x, clientY: y
+                    }));
+                })($pageX, $pageY);
+                """.trimIndent(),
+                null
+        )
+        return true
+    }
+
+    private fun dispatchTouchEventAtCursor(fromController: Boolean = false) {
 
         if (isSimulatingTouchEvent || cursorJustAppeared || isToggling) {
             return
@@ -2901,7 +2946,8 @@ class MainActivity :
                         dualWebViewGroup.isPointInKeyboard(interactionX, interactionY)
         ) {
             // Anchored mode needs explicit dispatch; non-anchored is handled by the view itself.
-            if (isAnchored) {
+            // Controller taps have no MotionEvent for the view to handle, so always dispatch them.
+            if (isAnchored || fromController) {
                 dualWebViewGroup.dispatchKeyboardTap(interactionX, interactionY)
             }
             return
@@ -2909,6 +2955,11 @@ class MainActivity :
 
         // Check for bookmarks interaction (prevent click propagation to webview)
         if (dualWebViewGroup.isBookmarksExpanded()) {
+            // Controller taps never reach DualWebViewGroup.onTouchEvent, so dispatch them here
+            if (fromController && dualWebViewGroup.dispatchBookmarksTap(interactionX, interactionY)
+            ) {
+                return
+            }
             if (dualWebViewGroup.isPointInBookmarks(interactionX, interactionY)) {
                 // Handled by DualWebViewGroup.onTouchEvent - just don't dispatch to webview
                 DebugLog.d("ClickDebug", "Click consumed by bookmarks window")
@@ -2950,7 +3001,7 @@ class MainActivity :
         }
 
         val currentTime = SystemClock.uptimeMillis()
-        if (currentTime - lastClickTime < MIN_CLICK_INTERVAL) {
+        if (!fromController && currentTime - lastClickTime < MIN_CLICK_INTERVAL) {
             return
         }
         lastClickTime = currentTime
@@ -2999,9 +3050,43 @@ class MainActivity :
                                     1 // pointer count
                             )
                             .apply { source = InputDevice.SOURCE_TOUCHSCREEN }
-            webView.dispatchTouchEvent(motionEventDown)
+            val clickWebView = webView
+            clickWebView.dispatchTouchEvent(motionEventDown)
 
-            webView.evaluateJavascript(
+            if (fromController) {
+                lastPageClickTime = eventTime
+                lastPageClickCursorX = lastCursorX
+                lastPageClickCursorY = lastCursorY
+                lastPageClickViewX = adjustedX
+                lastPageClickViewY = adjustedY
+                lastPageClickWebView = clickWebView
+            }
+
+            // The page must answer before the click is released. If it never does (for example while
+            // navigating), cancel the touch and unlock clicks instead of blocking them for good.
+            var clickFinished = false
+            val clickHandler = Handler(Looper.getMainLooper())
+            val clickWatchdog = Runnable {
+                if (clickFinished) return@Runnable
+                clickFinished = true
+                val motionEventCancel =
+                        MotionEvent.obtain(
+                                        eventTime,
+                                        SystemClock.uptimeMillis(),
+                                        MotionEvent.ACTION_CANCEL,
+                                        adjustedX,
+                                        adjustedY,
+                                        1
+                                )
+                                .apply { source = InputDevice.SOURCE_TOUCHSCREEN }
+                clickWebView.dispatchTouchEvent(motionEventCancel)
+                motionEventCancel.recycle()
+                motionEventDown.recycle()
+                isSimulatingTouchEvent = false
+            }
+            clickHandler.postDelayed(clickWatchdog, CLICK_WATCHDOG_MS)
+
+            clickWebView.evaluateJavascript(
                     """
     (function() {
         var element = document.elementFromPoint($adjustedX, $adjustedY);
@@ -3033,8 +3118,12 @@ class MainActivity :
     })();
 """
             ) { _ ->
+                if (clickFinished) return@evaluateJavascript
+                clickFinished = true
+                clickHandler.removeCallbacks(clickWatchdog)
+
                 // Complete the touch sequence regardless of whether we found a special link
-                Handler(Looper.getMainLooper())
+                clickHandler
                         .postDelayed(
                                 {
                                     val motionEventUp =
@@ -3049,7 +3138,7 @@ class MainActivity :
                                                     .apply {
                                                         source = InputDevice.SOURCE_TOUCHSCREEN
                                                     }
-                                    webView.dispatchTouchEvent(motionEventUp)
+                                    clickWebView.dispatchTouchEvent(motionEventUp)
 
                                     // Clean up
                                     motionEventDown.recycle()
@@ -4040,6 +4129,9 @@ class MainActivity :
                         override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                             super.onPageStarted(view, url, favicon)
                             DebugLog.d("WebViewDebug", "Page started loading: $url")
+                            if (::dualWebViewGroup.isInitialized) {
+                                dualWebViewGroup.notifyPageStarted(view)
+                            }
                             // If cursor was visible, store its position
                             if (isCursorVisible) {
                                 lastKnownCursorX = lastCursorX
@@ -4734,7 +4826,10 @@ class MainActivity :
                             View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN)
         }
         requestedOrientation = originalOrientation
-        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        // A connected phone controller also holds this flag (onControllerConnected).
+        if (!isControllerConnected) {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
 
         cursorLeftView.visibility = if (isCursorVisible) View.VISIBLE else View.GONE
         cursorRightView.visibility = View.GONE
@@ -5045,6 +5140,17 @@ class MainActivity :
 
         when (requestCode) {
             PERMISSIONS_REQUEST_CODE -> {
+                // The startup request asks for BLUETOOTH_CONNECT with no web page request
+                // pending, so start the controller link here rather than only inside the
+                // pendingPermissionRequest block below.
+                val bluetoothIndex = permissions.indexOf(Manifest.permission.BLUETOOTH_CONNECT)
+                if (bluetoothIndex >= 0 &&
+                                grantResults.getOrNull(bluetoothIndex) ==
+                                        PackageManager.PERMISSION_GRANTED &&
+                                ::controllerBluetoothClient.isInitialized
+                ) {
+                    controllerBluetoothClient.start()
+                }
                 pendingPermissionRequest?.let { request ->
                     val grantedResources = mutableListOf<String>()
                     var audioGranted = false
@@ -5055,10 +5161,6 @@ class MainActivity :
                                 audioGranted = true
                             } else if (permission == Manifest.permission.CAMERA) {
                                 grantedResources.add(PermissionRequest.RESOURCE_VIDEO_CAPTURE)
-                            } else if (permission == Manifest.permission.BLUETOOTH_CONNECT &&
-                                            ::controllerBluetoothClient.isInitialized
-                            ) {
-                                controllerBluetoothClient.start()
                             }
                         }
                     }
@@ -6252,7 +6354,10 @@ class MainActivity :
         runOnUiThread {
             isControllerConnected = false
             isPhoneKeyboardOpen = false
-            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            // Fullscreen video also holds this flag (showFullScreenCustomView).
+            if (fullScreenCustomView == null) {
+                window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            }
             if (::dualWebViewGroup.isInitialized) {
                 dualWebViewGroup.setNavBarsHidden(false)
             }
@@ -6482,7 +6587,15 @@ class MainActivity :
 
             // Not a triple tap — dispatch click at cursor
             if (!isTripleTapInProgress) {
-                dispatchTouchEventAtCursor()
+                // These flags describe the last temple touch, so refresh them for this tap
+                wasTouchOnBookmarks = false
+                wasTouchOnKeyboard = false
+                wasKeyboardVisibleAtDown = isKeyboardVisible
+                wasKeyboardDismissedByEnter = false
+
+                if (!dispatchPageDoubleClickIfNeeded()) {
+                    dispatchTouchEventAtCursor(fromController = true)
+                }
             }
             isTripleTapInProgress = false
             dualWebViewGroup.noteUserInteraction()

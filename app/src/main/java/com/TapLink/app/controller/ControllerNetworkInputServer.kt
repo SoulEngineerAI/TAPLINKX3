@@ -189,6 +189,11 @@ class ControllerNetworkInputServer(
                         }
                 handler.post { listener.onControllerKey(key) }
             }
+            // Sent over UDP only when Bluetooth is down; reliable delivery and dedupe by
+            // messageId happen before this in receiveLoop.
+            "tap" -> {
+                handler.post { listener.onControllerTap() }
+            }
         }
     }
 

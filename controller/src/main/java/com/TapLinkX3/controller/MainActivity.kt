@@ -62,9 +62,15 @@ class MainActivity : Activity(), SensorEventListener {
     private var baselinePitch = 0f
     private var lastPadX = 0f
     private var lastPadY = 0f
-    private var touchStartX = 0f
-    private var touchStartY = 0f
-    private var totalTouchDistance = 0f
+    // Never stricter than the old fixed limit, and scaled up on high-density screens.
+    private val tapTracker by lazy {
+        TapGestureTracker(
+                maxOf(
+                        MIN_TAP_SLOP_PX,
+                        android.view.ViewConfiguration.get(this).scaledTouchSlop.toFloat()
+                )
+        )
+    }
     private var metaGestureStartX = 0f
     private var metaGestureStartY = 0f
 
@@ -109,6 +115,9 @@ class MainActivity : Activity(), SensorEventListener {
                         )
                 startButton.text = if (connected) "✓" else "ᛒ"
                 if (connected) {
+                    // setMode() at start time is dropped when the glasses are not connected yet,
+                    // so send the selected mode on every connect to keep both sides in sync.
+                    controllerServer.setMode(mode)
                     sendSavedGroqApiKeyIfPresent()
                     window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 } else {
@@ -1149,22 +1158,17 @@ class MainActivity : Activity(), SensorEventListener {
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 val (x, y) = trackpadCentroid(event)
+                tapTracker.onDown(x, y)
                 if (isMeta) {
                     metaGestureStartX = x
                     metaGestureStartY = y
                     lastPadX = x
                     lastPadY = y
-                    touchStartX = x
-                    touchStartY = y
-                    totalTouchDistance = 0f
                     maxPointerCountInGesture = event.pointerCount
                     return true
                 }
                 lastPadX = x
                 lastPadY = y
-                touchStartX = x
-                touchStartY = y
-                totalTouchDistance = 0f
                 maxPointerCountInGesture = event.pointerCount
 
                 resetTrackpadAccumulator(x, y, event.pointerCount)
@@ -1196,9 +1200,7 @@ class MainActivity : Activity(), SensorEventListener {
             MotionEvent.ACTION_MOVE -> {
                 val (x, y) = trackpadCentroid(event)
                 if (isMeta) {
-                    val dx = x - lastPadX
-                    val dy = y - lastPadY
-                    totalTouchDistance += sqrt(dx * dx + dy * dy)
+                    tapTracker.onMove(x, y, event.pointerCount)
                     lastPadX = x
                     lastPadY = y
                     maxPointerCountInGesture = maxOf(maxPointerCountInGesture, event.pointerCount)
@@ -1245,11 +1247,7 @@ class MainActivity : Activity(), SensorEventListener {
                     hasPendingTrackpadDelta = false
                 }
 
-                if (maxPointerCountInGesture == 1 &&
-                                totalTouchDistance < TAP_DISTANCE_PX &&
-                                abs(x - touchStartX) < TAP_DISTANCE_PX &&
-                                abs(y - touchStartY) < TAP_DISTANCE_PX
-                ) {
+                if (maxPointerCountInGesture == 1 && tapTracker.isTap) {
                     controllerServer.sendTap()
                 }
 
@@ -1275,9 +1273,9 @@ class MainActivity : Activity(), SensorEventListener {
         if (maxPointerCountInGesture > 1) return
         val dx = x - metaGestureStartX
         val dy = y - metaGestureStartY
-        val distance = sqrt(dx * dx + dy * dy)
+        tapTracker.onMove(x, y)
         val key =
-                if (distance < TAP_DISTANCE_PX && totalTouchDistance < TAP_DISTANCE_PX) {
+                if (tapTracker.isTap) {
                     "Enter"
                 } else if (abs(dx) > abs(dy)) {
                     if (dx < 0f) "ArrowLeft" else "ArrowRight"
@@ -1305,7 +1303,7 @@ class MainActivity : Activity(), SensorEventListener {
         val dx = x - lastPadX
         val dy = y - lastPadY
 
-        totalTouchDistance += sqrt(dx * dx + dy * dy)
+        tapTracker.onMove(x, y, pointerCount)
         lastPadX = x
         lastPadY = y
         maxPointerCountInGesture = maxOf(maxPointerCountInGesture, pointerCount)
@@ -1319,6 +1317,9 @@ class MainActivity : Activity(), SensorEventListener {
             }
             return
         }
+
+        // Hold the cursor still until this is clearly a drag, so a tap clicks where it was aimed.
+        if (!tapTracker.isDragging) return
 
         pendingTrackpadDx += dx * trackpadSensitivity
         pendingTrackpadDy += dy * trackpadSensitivity
@@ -1588,7 +1589,7 @@ class MainActivity : Activity(), SensorEventListener {
         private const val PREVIOUS_DEFAULT_TRACKPAD_SENSITIVITY = 1.5f
         private const val LEGACY_TRACKPAD_SENSITIVITY = 2.5f
         private const val DEFAULT_AIR_MOUSE_SENSITIVITY = 1.5f
-        private const val TAP_DISTANCE_PX = 24f
+        private const val MIN_TAP_SLOP_PX = 24f
         private const val TRACKPAD_MIN_DELTA = 0.05f
         private const val AIR_MOUSE_YAW_RANGE = PI.toFloat() / 3f
         private const val AIR_MOUSE_PITCH_RANGE = PI.toFloat() / 4f

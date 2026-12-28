@@ -181,6 +181,8 @@ constructor(context: Context, attrs: AttributeSet? = null, defStyleAttr: Int = 0
     private var externalScrollMetrics: ExternalScrollMetrics? = null
     private val externalScrollMetricsStaleMs = 600000L // 10 minutes
     private var isMediaPlaying = false
+    // Whether page media wants the display kept on; see refreshKeepScreenOn().
+    private var keepAwakeForMedia = false
     private var lastMediaPlayingAt = 0L
     private var lastMediaInteractionTime = 0L
     private val mediaScrollFreezeMs = 1500L
@@ -1799,6 +1801,8 @@ constructor(context: Context, attrs: AttributeSet? = null, defStyleAttr: Int = 0
             updateMediaState(isAnyMediaPlaying())
         } else {
             isMediaPlaying = false
+            keepAwakeForMedia = false
+            refreshKeepScreenOn()
             hideMediaControls()
         }
     }
@@ -2066,6 +2070,7 @@ constructor(context: Context, attrs: AttributeSet? = null, defStyleAttr: Int = 0
                     ) {
                         super.onPageStarted(view, url, favicon)
                         clearExternalScrollMetrics()
+                        notifyPageStarted(view)
                     }
 
                     @Deprecated("Deprecated in Java")
@@ -3026,7 +3031,7 @@ constructor(context: Context, attrs: AttributeSet? = null, defStyleAttr: Int = 0
         maskOverlay.bringToFront()
         // Hide both cursor views
         leftToggleBar.findViewById<FontIconView>(R.id.btnMask)?.setText(R.string.fa_eye_slash)
-        keepScreenOn = true
+        refreshKeepScreenOn()
         updateRefreshRate()
     }
 
@@ -3036,8 +3041,34 @@ constructor(context: Context, attrs: AttributeSet? = null, defStyleAttr: Int = 0
         // Let MainActivity handle cursor visibility restoration - cursors will be shown
         // if they were visible before masking through updateCursorPosition call
         leftToggleBar.findViewById<FontIconView>(R.id.btnMask)?.setText(R.string.fa_eye)
-        keepScreenOn = false
+        refreshKeepScreenOn()
         updateRefreshRate()
+    }
+
+    /**
+     * The display stays on while the mask is up or page video/audio is playing, so a video on a
+     * website does not get cut off by the screen timeout when no phone controller is connected
+     * (a connected controller and fullscreen video keep the screen on separately).
+     */
+    private fun refreshKeepScreenOn() {
+        keepScreenOn = isScreenMasked || keepAwakeForMedia
+    }
+
+    /**
+     * Called when a page starts loading: media on the old page cannot keep the screen on any more
+     * (navigating away does not always fire a pause event). Only the keep-awake state is reset;
+     * the media controls are left to the page's own events.
+     */
+    fun notifyPageStarted(webView: WebView?) {
+        if (webView == null) return
+        for (i in 0 until windows.size) {
+            if (windows[i].webView == webView) {
+                mediaStateByWindowId[windows[i].id] = false
+                break
+            }
+        }
+        keepAwakeForMedia = isAnyMediaPlaying()
+        refreshKeepScreenOn()
     }
 
     fun isScreenMasked() = isScreenMasked
@@ -4761,6 +4792,24 @@ constructor(context: Context, attrs: AttributeSet? = null, defStyleAttr: Int = 0
                 screenX <= bookmarksLocation[0] + leftBookmarksView.width &&
                 screenY >= bookmarksLocation[1] &&
                 screenY <= bookmarksLocation[1] + leftBookmarksView.height
+    }
+
+    /**
+     * Taps whatever is under the given screen point in the bookmarks window.
+     * Returns false when the point is outside it.
+     */
+    fun dispatchBookmarksTap(screenX: Float, screenY: Float): Boolean {
+        if (!::leftBookmarksView.isInitialized || leftBookmarksView.visibility != View.VISIBLE)
+                return false
+
+        computeAnchoredCoordinates(screenX, screenY, reusablePoint)
+        val handled =
+                leftBookmarksView.handleAnchoredTap(
+                        reusablePoint[0] - leftBookmarksView.left,
+                        reusablePoint[1] - leftBookmarksView.top
+                )
+        if (handled) startRefreshing()
+        return handled
     }
 
     fun isChatVisible(): Boolean {
@@ -8027,6 +8076,10 @@ constructor(context: Context, attrs: AttributeSet? = null, defStyleAttr: Int = 0
     fun updateMediaState(isPlaying: Boolean) {
         // DebugLog.d("MediaControls", "updateMediaState called: isPlaying=$isPlaying,
         // isScreenMasked=$isScreenMasked")
+
+        // Keep-awake follows every report, including ones the UI ignores just below.
+        keepAwakeForMedia = isPlaying
+        post { refreshKeepScreenOn() }
 
         // Ignore updates shortly after manual interaction to prevent race conditions
         if (SystemClock.uptimeMillis() - lastMediaInteractionTime < 500) {

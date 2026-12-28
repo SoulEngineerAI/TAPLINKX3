@@ -19,6 +19,8 @@ android {
 
     buildTypes {
         debug {
+            // Installs beside the released controller, which is signed with a different key
+            applicationIdSuffix = ".debug"
             resValue("string", "app_name", "TapLink X3 Controller Dev")
         }
         release {
@@ -55,4 +57,6 @@ dependencies {
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.kotlinx.coroutines.core)
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+
+    testImplementation(libs.junit)
 }

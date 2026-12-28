@@ -34,7 +34,18 @@ class ControllerBluetoothClient(
     private val handler = Handler(Looper.getMainLooper())
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
+    // True from start() until stop(). While true and the client could not start (Bluetooth off
+    // or permission not granted yet), start() is retried on the main thread so the controller
+    // link comes up on its own once Bluetooth is usable, without restarting the app.
+    private val startWanted = AtomicBoolean(false)
+    private val startRetry = Runnable {
+        if (startWanted.get() && !isRunning.get()) start()
+    }
+
+    /** Must be called on the main thread. */
     fun start(): Boolean {
+        startWanted.set(true)
+        handler.removeCallbacks(startRetry)
         if (isRunning.get()) return true
 
         val bluetoothManager =
@@ -46,11 +57,13 @@ class ControllerBluetoothClient(
             return false
         }
         if (bluetoothAdapter?.isEnabled != true) {
-            Log.w(TAG, "Bluetooth is disabled")
+            Log.w(TAG, "Bluetooth is disabled — retrying in ${START_RETRY_DELAY_MS}ms")
+            handler.postDelayed(startRetry, START_RETRY_DELAY_MS)
             return false
         }
         if (!hasPermission()) {
-            Log.w(TAG, "Missing Bluetooth permission (BLUETOOTH_CONNECT)")
+            Log.w(TAG, "Missing Bluetooth permission (BLUETOOTH_CONNECT) — retrying in ${START_RETRY_DELAY_MS}ms")
+            handler.postDelayed(startRetry, START_RETRY_DELAY_MS)
             return false
         }
 
@@ -61,6 +74,8 @@ class ControllerBluetoothClient(
     }
 
     fun stop() {
+        startWanted.set(false)
+        handler.removeCallbacks(startRetry)
         val wasConnected = isConnected.getAndSet(false)
         isRunning.set(false)
         try {
@@ -299,7 +314,12 @@ class ControllerBluetoothClient(
                         handler.post { listener.onControllerScroll(dx, dy) }
                     }
                     "tap" -> {
-                        handler.post { listener.onControllerTap() }
+                        // A tap carries a messageId only when the phone first tried it over UDP
+                        // and fell back to Bluetooth; the shared deduper drops the second copy.
+                        val messageId = extractString(line, PREFIX_MESSAGE_ID)
+                        if (ControllerReliableMessageDeduper.shouldDispatch(messageId)) {
+                            handler.post { listener.onControllerTap() }
+                        }
                     }
                     else -> {
                         val json =
@@ -468,6 +488,8 @@ class ControllerBluetoothClient(
         private const val KEY_LAST_CONTROLLER_ADDRESS = "last_controller_address"
         private const val RETRY_DELAY_MS = 2500L
         private const val RECONNECT_DELAY_MS = 2000L
+        private const val START_RETRY_DELAY_MS = 3000L
+        private const val PREFIX_MESSAGE_ID = "\"messageId\":\""
         val SPP_UUID: UUID = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
 
         // Pre-allocate strings for the high-speed parser to avoid Garbage Collection frame drops
